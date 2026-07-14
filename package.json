@@ -1,0 +1,29 @@
+{
+    "name": "blogger",
+    "version": "1.0.0",
+    "description": "",
+    "main": "index.js",
+    "scripts": {
+        "prepare": "husky"
+    },
+    "keywords": [],
+    "author": "",
+    "license": "ISC",
+    "devEngines": {
+        "packageManager": {
+            "name": "pnpm",
+            "version": "^11.0.6",
+            "onFail": "download"
+        }
+    },
+    "type": "module",
+    "devDependencies": {
+        "husky": "^9.1.7",
+        "lint-staged": "^17.0.8",
+        "prettier": "^3.9.4",
+        "prettier-plugin-astro": "^0.14.1"
+    },
+    "lint-staged": {
+        "*.{js,jsx,ts,tsx,css,md,astro,json}": "prettier --write"
+    }
+}
