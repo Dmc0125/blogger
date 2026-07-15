@@ -1,1 +1,13 @@
 @import "tailwindcss";
+
+@font-face {
+    font-family: "Inter";
+    font-style: normal;
+    font-weight: 100 900;
+    font-display: optional;
+    src: url("/Inter.ttf") format("truetype");
+}
+
+* {
+    font-family: "Inter", sans-serif;
+}

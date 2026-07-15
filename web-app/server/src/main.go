@@ -1,16 +1,19 @@
 package main
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"os"
 	"path"
 	"strings"
+	"sync"
 
 	"github.com/go-git/go-git/v6"
 )
@@ -69,7 +72,7 @@ func readFiles(osDirname, repoDirname string, ignore bool, files *[]File) error 
 			if err := readFiles(
 				path.Join(osDirname, filename),
 				path.Join(repoDirname, filename),
-				isIgnored(filename),
+				ignore || isIgnored(filename),
 				files,
 			); err != nil {
 				return err
@@ -106,7 +109,7 @@ type CloneRepoResponseBody struct {
 	Files []File `json:"files"`
 }
 
-func cloneRepoHandler(sessions map[string]*SessionData) http.HandlerFunc {
+func cloneRepoHandler(sessions *SessionStore) http.HandlerFunc {
 	sessionId := generateSessionID()
 
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -163,7 +166,9 @@ func cloneRepoHandler(sessions map[string]*SessionData) http.HandlerFunc {
 			return
 		}
 
-		sessions[sessionId] = &SessionData{repoTmpDir: dirname}
+		sessions.lock.Lock()
+		sessions.sessions[sessionId] = &SessionData{repoTmpDir: dirname}
+		sessions.lock.Unlock()
 
 		w.Header().Set("session-id", sessionId)
 		w.Header().Set("Content-Type", "application/json")
@@ -203,17 +208,27 @@ type GenerateRequestBody struct {
 	Files []File `json:"files"`
 }
 
-func generateHandler(sessions map[string]*SessionData) http.HandlerFunc {
+func generatePromptHandler(sessions *SessionStore) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "POST" {
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+
 		sessionId := r.Header.Get("session-id")
 		if sessionId == "" {
 			http.Error(w, "Session ID not found", http.StatusBadRequest)
 			return
 		}
-
-		sessionData, ok := sessions[sessionId]
+		sessionData, ok := sessions.Get(sessionId)
 		if !ok {
 			http.Error(w, "Session not found", http.StatusBadRequest)
+			return
+		}
+
+		openaiApiKey := r.Header.Get("OpenAI-Api-Key")
+		if openaiApiKey == "" {
+			http.Error(w, "OpenAI API key not found", http.StatusBadRequest)
 			return
 		}
 
@@ -248,30 +263,162 @@ func generateHandler(sessions map[string]*SessionData) http.HandlerFunc {
 			return
 		}
 
+		prompt := fmt.Sprintf(
+			"%s\n\nFiles:\n%s",
+			README_PROMPT,
+			fr.b.String(),
+		)
+
+		var tokenCount int
+		{ // retrieve token count
+			reqBody := InputTokensRequestBody{
+				Model: "gpt-5.6-luna",
+				Input: prompt,
+			}
+			dataJson, err := json.Marshal(reqBody)
+			if err != nil {
+				httpErrorInternal(err, w, "Failed to marshal request body")
+				return
+			}
+
+			req, err := http.NewRequest(
+				"POST",
+				fmt.Sprintf("%s/responses/input_tokens", OPEN_AI_API_URL),
+				bytes.NewReader(dataJson),
+			)
+			if err != nil {
+				httpErrorInternal(err, w, "Failed to create request")
+				return
+			}
+			req.Header.Set("content-type", "application/json")
+			req.Header.Set("Authorization", fmt.Sprintf("Bearer %s", openaiApiKey))
+
+			res, err := http.DefaultClient.Do(req)
+			if err != nil {
+				httpErrorInternal(err, w, "Failed to send request")
+				return
+			}
+			defer res.Body.Close()
+			if res.StatusCode != http.StatusOK {
+				// TODO: handle stuff like invalid api
+				body, err := io.ReadAll(res.Body)
+				var bodyStr string
+				if err == nil {
+					bodyStr = string(body)
+				}
+				httpErrorInternal(fmt.Errorf("unexpected status code: %d %s", res.StatusCode, bodyStr), w, "Failed to send request")
+				return
+			}
+
+			type Response struct {
+				InputTokens int `json:"input_tokens"`
+			}
+			var response Response
+			if err := json.NewDecoder(res.Body).Decode(&response); err != nil {
+				httpErrorInternal(err, w, "Failed to decode response")
+				return
+			}
+			tokenCount = response.InputTokens
+		}
+
+		{
+			sessions.lock.Lock()
+			s := sessions.sessions[sessionId]
+			s.llmPrompt = prompt
+			s.tokenCount = tokenCount
+			sessions.lock.Unlock()
+		}
+
 		w.Header().Set("Content-Type", "text/plain")
 		w.WriteHeader(http.StatusOK)
-		w.Write([]byte(fr.b.String()))
+		w.Write([]byte(fmt.Sprintf("%d", tokenCount)))
 	}
+}
+
+func generateResultHandler(sessions *SessionStore) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "POST" {
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+
+		sessionId := r.Header.Get("session-id")
+		if sessionId == "" {
+			http.Error(w, "Session ID not found", http.StatusBadRequest)
+			return
+		}
+		sessionData, ok := sessions.Get(sessionId)
+		if !ok {
+			http.Error(w, "Session not found", http.StatusBadRequest)
+			return
+		}
+
+		openaiApiKey := r.Header.Get("OpenAI-Api-Key")
+		if openaiApiKey == "" {
+			http.Error(w, "OpenAI API key not found", http.StatusBadRequest)
+			return
+		}
+
+		// generate result
+	}
+}
+
+func cors(next http.Handler, prod bool) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !prod {
+			w.Header().Set("Access-Control-Allow-Origin", "*")
+			w.Header().Set("Access-Control-Allow-Methods", "POST, GET, OPTIONS, PUT, DELETE")
+			w.Header().Set(
+				"Access-Control-Allow-Headers",
+				"Accept, Content-Type, Content-Length, Accept-Encoding, X-CSRF-Token, Authorization, session-id, OpenAI-Api-Key",
+			)
+		}
+
+		if r.Method == "OPTIONS" {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+
+		next.ServeHTTP(w, r)
+	})
 }
 
 type SessionData struct {
 	repoTmpDir string
+	llmPrompt  string
+	tokenCount int
+}
+
+type SessionStore struct {
+	sessions map[string]*SessionData
+	lock     sync.Mutex
+}
+
+func (s *SessionStore) Get(sessionId string) (SessionData, bool) {
+	s.lock.Lock()
+	defer s.lock.Unlock()
+
+	sessionData, ok := s.sessions[sessionId]
+	return *sessionData, ok
 }
 
 func main() {
 	log.SetFlags(log.LstdFlags | log.Lshortfile)
 
 	portFlag := flag.Uint64("port", 8080, "Port to listen on")
+	prodFlag := flag.Bool("prod", false, "Production mode")
 	flag.Parse()
 
-	sessions := make(map[string]*SessionData)
+	sessions := SessionStore{sessions: make(map[string]*SessionData)}
 
-	http.HandleFunc("/clone-repo", cloneRepoHandler(sessions))
-	http.HandleFunc("/generate", generateHandler(sessions))
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/clone-repo", cloneRepoHandler(&sessions))
+	mux.HandleFunc("/api/generate-prompt", generatePromptHandler(&sessions))
+	mux.HandleFunc("/api/generate-result", generateResultHandler(&sessions))
 
 	port := fmt.Sprintf(":%d", *portFlag)
 	fmt.Printf("Listening on http://localhost%s\n", port)
-	if err := http.ListenAndServe(port, nil); err != nil {
+	if err := http.ListenAndServe(port, cors(mux, *prodFlag)); err != nil {
 		log.Fatal(err)
 	}
 }

@@ -1,0 +1,55 @@
+---
+import "../global.css"
+import Layout from "../Layout.astro"
+import { API_URL } from "../config"
+import { ValidateRepo, type File } from "../components/ValidateRepo"
+
+export const prerender = false
+
+const data = await Astro.request.formData()
+const repoOwner = data.get("github-repo-owner")?.toString()
+const repoName = data.get("github-repo-name")?.toString()
+
+if (!repoOwner || !repoName) {
+    return Astro.redirect("/")
+}
+
+const response = await fetch(`${API_URL}/clone-repo`, {
+    method: "POST",
+    headers: {
+        "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+        repo_owner: repoOwner,
+        repo_name: repoName,
+    }),
+})
+if (!response.ok) {
+    console.log(response.status, await response.text())
+    return Astro.redirect("/")
+}
+
+const sessionId = response.headers.get("session-id")
+if (!sessionId) {
+    return Astro.redirect("/")
+}
+
+type Response = {
+    files: File[]
+}
+const filesResponse: Response = await response.json()
+---
+
+<Layout>
+    <div class="w-fit mx-auto pt-10">
+        <h1 class="text-3xl font-semibold text-center">Validate repo</h1>
+
+        <ValidateRepo
+            client:load
+            sessionId={sessionId}
+            repoOwner={repoOwner}
+            repoName={repoName}
+            files={filesResponse.files}
+        />
+    </div>
+</Layout>

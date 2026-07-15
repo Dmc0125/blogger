@@ -1,5 +1,34 @@
 ---
 import "../global.css"
+import Layout from "../Layout.astro"
 ---
 
-<p>Hello</p>
+<Layout>
+    <div>
+        <p>
+            The API key is required to access the OpenAI API. It is only stored locally in your
+            browser.
+        </p>
+        <input type="password" name="openai-api-key" placeholder="OpenAI API key" />
+        <button type="button" id="save-openai-api-key">Save</button>
+    </div>
+
+    <form class="flex flex-col gap-4" method="post" action="/validate-repo">
+        <input type="text" name="github-repo-owner" placeholder="GitHub repo owner" />
+        <input type="text" name="github-repo-name" placeholder="GitHub repo name" />
+        <button type="submit">Clone repo</button>
+    </form>
+
+    <script>
+        const saveOpenaiApiKeyButton = document.getElementById(
+            "save-openai-api-key",
+        )! as HTMLButtonElement
+        saveOpenaiApiKeyButton.addEventListener("click", () => {
+            const input = document.querySelector(
+                "input[name='openai-api-key']",
+            )! as HTMLInputElement
+            const openaiApiKey = input.value
+            localStorage.setItem("openai-api-key", openaiApiKey)
+        })
+    </script>
+</Layout>
