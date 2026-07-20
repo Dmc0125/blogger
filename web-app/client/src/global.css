@@ -1,5 +1,7 @@
 @import "tailwindcss";
 
+/* @custom-variant dark (&:is(.dark *)); */
+
 @font-face {
     font-family: "Inter";
     font-style: normal;
@@ -10,4 +12,33 @@
 
 * {
     font-family: "Inter", sans-serif;
+}
+
+@theme {
+    --shadow: 8px 8px 0 var(--color-black);
+    --shadow-sm: 4px 4px 0 var(--color-black);
+}
+
+button {
+    @apply cursor-pointer;
+}
+
+.btn {
+    @apply border-3 border-black rounded-lg shadow transition-all;
+}
+
+.btn:active {
+    @apply translate-x-[8px] translate-y-[8px] shadow-[0_0_0_var(--color-black)];
+}
+
+.btn.blue {
+    @apply bg-blue-500 text-white font-semibold;
+}
+
+.input {
+    @apply w-full h-12 px-4 rounded-lg border-3 border-black placeholder:text-gray-600 text-black;
+}
+
+.label {
+    @apply text-sm font-semibold text-gray-600;
 }

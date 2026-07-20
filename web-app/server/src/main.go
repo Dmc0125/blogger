@@ -57,6 +57,7 @@ type File struct {
 	Name     string `json:"name"`
 	Fullpath string `json:"fullpath"`
 	Ignored  bool   `json:"ignored"`
+	Size     int64  `json:"size"`
 }
 
 func readFiles(osDirname, repoDirname string, ignore bool, files *[]File) error {
@@ -80,10 +81,17 @@ func readFiles(osDirname, repoDirname string, ignore bool, files *[]File) error 
 			continue
 		}
 
+		fileInfo, err := os.Stat(path.Join(osDirname, filename))
+		if err != nil {
+			return err
+		}
+
+		size := fileInfo.Size()
 		f := File{
 			Name:     filename,
 			Fullpath: path.Join(repoDirname, filename),
 			Ignored:  ignore || isIgnored(filename),
+			Size:     size,
 		}
 		*files = append(*files, f)
 	}
@@ -92,7 +100,7 @@ func readFiles(osDirname, repoDirname string, ignore bool, files *[]File) error 
 }
 
 func generateSessionID() string {
-	b := make([]byte, 16)
+	b := make([]byte, 32)
 	_, err := rand.Read(b)
 	if err != nil {
 		panic(err)
@@ -110,8 +118,6 @@ type CloneRepoResponseBody struct {
 }
 
 func cloneRepoHandler(sessions *SessionStore) http.HandlerFunc {
-	sessionId := generateSessionID()
-
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != "POST" {
 			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
@@ -166,11 +172,26 @@ func cloneRepoHandler(sessions *SessionStore) http.HandlerFunc {
 			return
 		}
 
+		sessionId := generateSessionID()
+		http.SetCookie(w, &http.Cookie{
+			Name:     "session-id",
+			Value:    sessionId,
+			Path:     "/",
+			Secure:   false,
+			HttpOnly: true,
+			SameSite: http.SameSiteLaxMode,
+			MaxAge:   60 * 60 * 24 * 365 * 10,
+		})
+
 		sessions.lock.Lock()
-		sessions.sessions[sessionId] = &SessionData{repoTmpDir: dirname}
+		sessions.sessions[sessionId] = &SessionData{
+			status:     SessionStatusClonedRepo,
+			repoTmpDir: dirname,
+			repoOwner:  parsedBody.RepoOwner,
+			repoName:   parsedBody.RepoName,
+		}
 		sessions.lock.Unlock()
 
-		w.Header().Set("session-id", sessionId)
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
 		w.Write(jsonResponse)
@@ -178,12 +199,12 @@ func cloneRepoHandler(sessions *SessionStore) http.HandlerFunc {
 }
 
 type FileReader struct {
-	m map[string]bool
+	m []string
 	b strings.Builder
 }
 
 func (r *FileReader) Read(dirname string) error {
-	for fullpath := range r.m {
+	for _, fullpath := range r.m {
 		filepath := path.Join(dirname, fullpath)
 		if _, err := os.Stat(filepath); err != nil {
 			return fmt.Errorf("file not found: %s", filepath)
@@ -204,8 +225,14 @@ func (r *FileReader) Read(dirname string) error {
 	return nil
 }
 
-type GenerateRequestBody struct {
-	Files []File `json:"files"`
+type GeneratePromptRequestBody struct {
+	IncludedFiles []string `json:"included_files"`
+}
+
+type GeneratePromptResponseBody struct {
+	TokenCount int    `json:"token_count"`
+	RepoOwner  string `json:"repo_owner"`
+	RepoName   string `json:"repo_name"`
 }
 
 func generatePromptHandler(sessions *SessionStore) http.HandlerFunc {
@@ -215,47 +242,43 @@ func generatePromptHandler(sessions *SessionStore) http.HandlerFunc {
 			return
 		}
 
-		sessionId := r.Header.Get("session-id")
-		if sessionId == "" {
-			http.Error(w, "Session ID not found", http.StatusBadRequest)
+		sessionIdCookie, _ := r.Cookie("session-id")
+		if sessionIdCookie == nil || sessionIdCookie.Value == "" {
+			http.Error(w, "missing session-id", http.StatusBadRequest)
 			return
 		}
-		sessionData, ok := sessions.Get(sessionId)
-		if !ok {
-			http.Error(w, "Session not found", http.StatusBadRequest)
-			return
-		}
+		sessionId := sessionIdCookie.Value
 
-		openaiApiKey := r.Header.Get("OpenAI-Api-Key")
-		if openaiApiKey == "" {
-			http.Error(w, "OpenAI API key not found", http.StatusBadRequest)
+		openaiApiKeyCookie, _ := r.Cookie("openai-api-key")
+		if openaiApiKeyCookie == nil || openaiApiKeyCookie.Value == "" {
+			http.Error(w, "missing openai-api-key", http.StatusBadRequest)
 			return
 		}
+		openaiApiKey := openaiApiKeyCookie.Value
 
 		defer r.Body.Close()
 		r.Body = http.MaxBytesReader(w, r.Body, 1024*1024)
-		var parsedBody GenerateRequestBody
+		var parsedBody GeneratePromptRequestBody
 		if err := json.NewDecoder(r.Body).Decode(&parsedBody); err != nil {
 			httpErrorInternal(err, w, "Failed to parse body")
 			return
 		}
-		if len(parsedBody.Files) == 0 {
+		if len(parsedBody.IncludedFiles) == 0 {
 			http.Error(w, "No files provided", http.StatusBadRequest)
 			return
 		}
 
 		// read files
 
-		fr := FileReader{
-			m: make(map[string]bool),
-			b: strings.Builder{},
+		sessionData, ok := sessions.Get(sessionId)
+		if !ok {
+			http.Error(w, "Session not found", http.StatusBadRequest)
+			return
 		}
 
-		for _, f := range parsedBody.Files {
-			if f.Ignored {
-				continue
-			}
-			fr.m[f.Fullpath] = true
+		fr := FileReader{
+			m: parsedBody.IncludedFiles,
+			b: strings.Builder{},
 		}
 
 		if err := fr.Read(sessionData.repoTmpDir); err != nil {
@@ -321,18 +344,38 @@ func generatePromptHandler(sessions *SessionStore) http.HandlerFunc {
 			tokenCount = response.InputTokens
 		}
 
+		responseBody := GeneratePromptResponseBody{
+			TokenCount: tokenCount,
+		}
+
 		{
 			sessions.lock.Lock()
+
 			s := sessions.sessions[sessionId]
+			s.status = SessionStatusPromptGenerated
 			s.llmPrompt = prompt
 			s.tokenCount = tokenCount
+
+			responseBody.RepoOwner = s.repoOwner
+			responseBody.RepoName = s.repoName
+
 			sessions.lock.Unlock()
+		}
+
+		jsonResponse, err := json.Marshal(responseBody)
+		if err != nil {
+			httpErrorInternal(err, w, "Failed to marshal response body")
+			return
 		}
 
 		w.Header().Set("Content-Type", "text/plain")
 		w.WriteHeader(http.StatusOK)
-		w.Write([]byte(fmt.Sprintf("%d", tokenCount)))
+		w.Write(jsonResponse)
 	}
+}
+
+type GenerateResultResponseBody struct {
+	Response string `json:"response"`
 }
 
 func generateResultHandler(sessions *SessionStore) http.HandlerFunc {
@@ -342,24 +385,122 @@ func generateResultHandler(sessions *SessionStore) http.HandlerFunc {
 			return
 		}
 
-		sessionId := r.Header.Get("session-id")
-		if sessionId == "" {
+		sessionIdCookie, _ := r.Cookie("session-id")
+		if sessionIdCookie == nil || sessionIdCookie.Value == "" {
 			http.Error(w, "Session ID not found", http.StatusBadRequest)
 			return
 		}
+		sessionId := sessionIdCookie.Value
+
+		openaiApiKeyCookie, _ := r.Cookie("openai-api-key")
+		if openaiApiKeyCookie == nil || openaiApiKeyCookie.Value == "" {
+			http.Error(w, "OpenAI API key not found", http.StatusBadRequest)
+			return
+		}
+		openaiApiKey := openaiApiKeyCookie.Value
+
 		sessionData, ok := sessions.Get(sessionId)
 		if !ok {
 			http.Error(w, "Session not found", http.StatusBadRequest)
 			return
 		}
 
-		openaiApiKey := r.Header.Get("OpenAI-Api-Key")
-		if openaiApiKey == "" {
-			http.Error(w, "OpenAI API key not found", http.StatusBadRequest)
-			return
-		}
+		switch sessionData.status {
+		case SessionStatusPromptGenerated:
+			// request the result
+			type RequestBody struct {
+				Model string `json:"model"`
+				Input string `json:"input"`
+			}
 
-		// generate result
+			requestBody, err := json.Marshal(RequestBody{
+				Model: "gpt-5.6-luna",
+				Input: sessionData.llmPrompt,
+			})
+			if err != nil {
+				httpErrorInternal(err, w, "Failed to marshal request body")
+				return
+			}
+
+			req, err := http.NewRequest("POST", OPEN_AI_API_URL+"/responses", bytes.NewReader(requestBody))
+			if err != nil {
+				httpErrorInternal(err, w, "Failed to create request")
+				return
+			}
+
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Authorization", fmt.Sprintf("Bearer %s", openaiApiKey))
+
+			res, err := http.DefaultClient.Do(req)
+			if err != nil {
+				httpErrorInternal(err, w, "Failed to send request")
+				return
+			}
+			defer res.Body.Close()
+
+			if res.StatusCode != http.StatusOK {
+				body, err := io.ReadAll(res.Body)
+				var bodyStr string
+				if err == nil {
+					bodyStr = string(body)
+				}
+				httpErrorInternal(fmt.Errorf("unexpected status code: %d %s", res.StatusCode, bodyStr), w, "Failed to send request")
+				return
+			}
+
+			type ApiResponse struct {
+				Output []struct {
+					Role    string `json:"role"`
+					Content []struct {
+						Type string `json:"type"`
+						Text string `json:"text"`
+					} `json:"content"`
+				} `json:"output"`
+			}
+			var apiResponse ApiResponse
+			if err := json.NewDecoder(res.Body).Decode(&apiResponse); err != nil {
+				httpErrorInternal(err, w, "Failed to decode response")
+				return
+			}
+
+			var response string
+			for _, output := range apiResponse.Output {
+				if output.Role == "assistant" {
+					response = output.Content[0].Text
+					break
+				}
+			}
+
+			// send the result
+			responseBody := GenerateResultResponseBody{
+				Response: response,
+			}
+			jsonResponse, err := json.Marshal(responseBody)
+			if err != nil {
+				httpErrorInternal(err, w, "Failed to marshal response body")
+				return
+			}
+
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			w.Write(jsonResponse)
+		case SessionStatusResultGenerated:
+			// send the result
+			responseBody := GenerateResultResponseBody{
+				Response: sessionData.llmResponse,
+			}
+			jsonResponse, err := json.Marshal(responseBody)
+			if err != nil {
+				httpErrorInternal(err, w, "Failed to marshal response body")
+				return
+			}
+
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			w.Write(jsonResponse)
+		case SessionStatusGeneratingResult:
+			// send whats been generated and the SSE url
+		}
 	}
 }
 
@@ -383,10 +524,27 @@ func cors(next http.Handler, prod bool) http.Handler {
 	})
 }
 
+type SessionStatus int
+
+const (
+	SessionStatusNone SessionStatus = iota
+	SessionStatusClonedRepo
+	SessionStatusPromptGenerated
+	SessionStatusGeneratingResult
+	SessionStatusResultGenerated
+)
+
 type SessionData struct {
+	status SessionStatus
+
+	repoOwner  string
+	repoName   string
 	repoTmpDir string
+
 	llmPrompt  string
 	tokenCount int
+
+	llmResponse string
 }
 
 type SessionStore struct {

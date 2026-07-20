@@ -1,0 +1,61 @@
+---
+import "../global.css"
+import Layout from "../Layout.astro"
+import { RepositoryForm, ConfirmFilesForm, type File } from "../components/index.tsx"
+import { API_URL } from "../config"
+import { validateSession } from "../lib/cookies.ts"
+
+export const prerender = false
+
+if (!validateSession(Astro.cookies)) {
+    return Astro.redirect("/settings")
+}
+
+const referrer = Astro.request.headers.get("referer") ?? "/"
+
+let data: FormData
+try {
+    data = await Astro.request.formData()
+} catch (e) {
+    return Astro.redirect(referrer)
+}
+
+const repoOwner = data.get("github-repo-owner")?.toString()
+const repoName = data.get("github-repo-name")?.toString()
+
+if (!repoOwner || !repoName) {
+    return Astro.redirect(referrer)
+}
+
+const response = await fetch(`${API_URL}/clone-repo`, {
+    method: "POST",
+    headers: {
+        "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+        repo_owner: repoOwner,
+        repo_name: repoName,
+    }),
+})
+if (!response.ok) {
+    console.log(response.status, await response.text())
+    return Astro.redirect(referrer)
+}
+
+const setCookie = response.headers.get("set-cookie")
+if (setCookie) {
+    Astro.response.headers.set("set-cookie", setCookie)
+}
+
+type Response = {
+    files: File[]
+}
+const filesResponse: Response = await response.json()
+---
+
+<Layout>
+    <div class="w-full max-w-lg mx-auto flex flex-col gap-8">
+        <RepositoryForm repoOwner={repoOwner} repoName={repoName} open={false} />
+        <ConfirmFilesForm client:load files={filesResponse.files} />
+    </div>
+</Layout>

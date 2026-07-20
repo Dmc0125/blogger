@@ -1,0 +1,41 @@
+---
+import "../global.css"
+import { validateSession } from "../lib/cookies.ts"
+import { API_URL } from "../config"
+import Layout from "../Layout.astro"
+import { RepositoryForm, ConfirmFilesForm, Card } from "../components/index.tsx"
+
+export const prerender = false
+
+if (!validateSession(Astro.cookies)) {
+    return Astro.redirect("/settings")
+}
+
+const referrer = Astro.request.headers.get("referer") ?? "/"
+
+const response = await fetch(`${API_URL}/generate-result`, {
+    method: "POST",
+    headers: {
+        "Content-Type": "application/json",
+        Cookie: Astro.request.headers.get("cookie") ?? "",
+    },
+})
+if (!response.ok) {
+    console.log(response.status, await response.text())
+    return Astro.redirect(referrer)
+}
+
+const responseBody = response.json().then((body: Response) => body.response as string)
+---
+
+<Layout>
+    <div class="w-full max-w-lg mx-auto flex flex-col gap-8">
+        <RepositoryForm open={false} />
+        <ConfirmFilesForm files={[]} open={false} />
+        <Card title="Confirm prompt" open={false} children={null} />
+
+        <pre>
+            {responseBody}
+        </pre>
+    </div>
+</Layout>

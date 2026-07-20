@@ -1,0 +1,76 @@
+---
+import "../global.css"
+import Layout from "../Layout.astro"
+import { RepositoryForm, ConfirmFilesForm, Card } from "../components/index.tsx"
+import { validateSession } from "../lib/cookies"
+import { API_URL } from "../config"
+
+export const prerender = false
+
+if (!validateSession(Astro.cookies)) {
+    return Astro.redirect("/settings")
+}
+
+const referrer = Astro.request.headers.get("referer") ?? "/confirm-files"
+
+let data: FormData
+try {
+    data = await Astro.request.formData()
+} catch (e) {
+    return Astro.redirect(referrer)
+}
+
+const includedFilesField = data.get("included-files")
+if (!includedFilesField) {
+    return Astro.redirect(referrer)
+}
+
+const includedFiles = includedFilesField.toString().split(",")
+if (includedFiles.length === 0) {
+    return Astro.redirect(referrer)
+}
+
+const response = await fetch(`${API_URL}/generate-prompt`, {
+    method: "POST",
+    headers: {
+        "Content-Type": "application/json",
+        Cookie: Astro.request.headers.get("cookie") ?? "",
+    },
+    body: JSON.stringify({
+        included_files: includedFiles,
+    }),
+})
+if (!response.ok) {
+    console.log(response.status, await response.text())
+    return Astro.redirect(referrer)
+}
+
+type Response = {
+    token_count: number
+    repo_owner: string
+    repo_name: string
+}
+
+const responseBody: Response = await response.json()
+---
+
+<Layout>
+    <div class="w-full max-w-lg mx-auto flex flex-col gap-8">
+        <RepositoryForm
+            repoOwner={responseBody.repo_owner}
+            repoName={responseBody.repo_name}
+            open={false}
+        />
+        <ConfirmFilesForm files={[]} open={false} />
+
+        <Card title="Confirm prompt" open={true}>
+            <form method="POST" action="/result" class="w-full px-4 py-6">
+                <p class="text-lg font-semibold">Token count: {responseBody.token_count}</p>
+                <p class="text-lg font-semibold">Repo owner: {responseBody.repo_owner}</p>
+                <p class="text-lg font-semibold">Repo name: {responseBody.repo_name}</p>
+
+                <button type="submit" class="btn blue w-fit mt-8 px-4 h-12">Generate result</button>
+            </form>
+        </Card>
+    </div>
+</Layout>

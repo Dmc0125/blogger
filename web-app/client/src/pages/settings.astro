@@ -1,0 +1,42 @@
+---
+import Layout from "../Layout.astro"
+import { Settings } from "../components/index.tsx"
+
+export const prerender = false
+let openAiApiKey: string | null = null
+
+function validateOpenAiApiKey(openAiApiKey: string): boolean {
+    if (!openAiApiKey.startsWith("sk-")) {
+        return false
+    }
+    return openAiApiKey.length > 20
+}
+
+if (!Astro.cookies.has("openai-api-key")) {
+    try {
+        const data = await Astro.request.formData()
+        openAiApiKey = data.get("openai-api-key")?.toString() ?? null
+        if (openAiApiKey !== null) {
+            if (validateOpenAiApiKey(openAiApiKey)) {
+                Astro.cookies.set("openai-api-key", openAiApiKey, {
+                    secure: false,
+                    httpOnly: true,
+                    sameSite: "lax",
+                    path: "/",
+                    maxAge: 60 * 60 * 24 * 365 * 10,
+                })
+            }
+        }
+    } catch {
+        // unable to parse form data, ignore
+    }
+} else {
+    openAiApiKey = Astro.cookies.get("openai-api-key")?.value ?? null
+}
+---
+
+<Layout>
+    <div class="w-full max-w-md min-h-screen mx-auto flex items-center justify-center">
+        <Settings openAiApiKey={openAiApiKey} client:load />
+    </div>
+</Layout>
