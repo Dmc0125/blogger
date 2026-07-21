@@ -290,15 +290,30 @@ export function ConfirmFilesForm({
     )
 }
 
+export type ResultState =
+    | {
+          status: "generated"
+          generatedOutput: string
+      }
+    | {
+          status: "generating"
+          eventsLocation: string
+      }
+
 export type ResultProps = {
     sessionId: string
+    state: ResultState
 }
 
-export function Result({ sessionId }: ResultProps) {
-    const [output, setOutput] = useState("")
+export function Result({ sessionId, state }: ResultProps) {
+    const [output, setOutput] = useState(state.status === "generated" ? state.generatedOutput : "")
 
     useEffect(() => {
-        const events = new EventSource(`${API_URL}/generate-result/events?session_id=${sessionId}`)
+        if (state.status !== "generating") {
+            return
+        }
+
+        const events = new EventSource(`${API_URL}${state.eventsLocation}?session_id=${sessionId}`)
 
         events.addEventListener("update", (event) => {
             type Update = {
@@ -309,18 +324,89 @@ export function Result({ sessionId }: ResultProps) {
         })
 
         events.addEventListener("close", () => {
-            console.log("close")
             events.close()
         })
 
-        return () => {
-            events.close()
-        }
+        return events.close
     }, [])
 
     return (
         <pre className="w-full text-wrap rounded-lg border-3 border-black p-4 bg-white shadow">
             {output}
         </pre>
+    )
+}
+
+export const SESSION_STATUS_CLONED_REPO = 1
+export const SESSION_STATUS_PROMPT_GENERATED = 2
+export const SESSION_STATUS_GENERATING_RESULT = 3
+export const SESSION_STATUS_RESULT_GENERATED = 4
+
+export type SessionInfo = {
+    session_id: string
+    repo_owner: string
+    repo_name: string
+    created_at: string
+    status: number
+}
+
+export type SessionLinkProps = {
+    sessionId: string
+    repoOwner: string
+    repoName: string
+    createdAt: string
+    status: number
+}
+
+export function SessionLink({
+    sessionId,
+    repoOwner,
+    repoName,
+    createdAt,
+    status,
+}: SessionLinkProps) {
+    let href: string = ""
+    let statusStr: string
+    switch (status) {
+        case SESSION_STATUS_CLONED_REPO: {
+            href = "/confirm-files?session_id=" + sessionId
+            statusStr = "Confirm files"
+            break
+        }
+        case SESSION_STATUS_PROMPT_GENERATED: {
+            href = "/confirm-prompt?session_id=" + sessionId
+            statusStr = "Confirm prompt"
+            break
+        }
+        case SESSION_STATUS_RESULT_GENERATED: {
+            statusStr = "In progress"
+        }
+        case SESSION_STATUS_GENERATING_RESULT: {
+            href = `/result?session_id=${sessionId}`
+            statusStr = "Generated"
+            break
+        }
+        default: {
+            throw new Error(`Invalid session status: ${status}`)
+        }
+    }
+
+    const d = new Date(createdAt).toLocaleString("en-GB", {
+        day: "2-digit",
+        month: "2-digit",
+        year: "numeric",
+        hour: "2-digit",
+        minute: "2-digit",
+    })
+
+    return (
+        <a href={href} className="w-full h-16 px-4 flex flex-col justify-center hover:bg-blue-100">
+            <span>
+                {repoOwner}/{repoName}
+            </span>
+            <span className="text-sm text-gray-500">
+                {statusStr} &bull; {d}
+            </span>
+        </a>
     )
 }

@@ -35,7 +35,7 @@ if (!sessionIdField) {
 }
 const sessionId = sessionIdField.toString()
 
-const response = await fetch(`${API_URL}/generate-prompt`, {
+const response = await fetch(`${API_URL}/api/generate-prompt`, {
     method: "POST",
     headers: {
         "Content-Type": "application/json",
@@ -70,15 +70,19 @@ const responseBody: Response = await response.json()
         <ConfirmFilesForm files={[]} open={false} sessionId="" />
 
         <Card title="Confirm prompt" open={true}>
-            <form method="POST" action="/result" class="w-full px-4 py-6">
+            <div class="w-full px-4 py-6">
                 <input type="hidden" name="session_id" value={sessionId} />
 
                 <p class="text-lg font-semibold">Token count: {responseBody.token_count}</p>
                 <p class="text-lg font-semibold">Repo owner: {responseBody.repo_owner}</p>
                 <p class="text-lg font-semibold">Repo name: {responseBody.repo_name}</p>
 
-                <button type="submit" class="btn blue w-fit mt-8 px-4 h-12">Generate result</button>
-            </form>
+                <a
+                    href={`/result?session_id=${sessionId}`}
+                    class="btn blue w-fit mt-8 px-4 h-12 block flex items-center justify-center"
+                    >Generate result</a
+                >
+            </div>
         </Card>
     </div>
 </Layout>

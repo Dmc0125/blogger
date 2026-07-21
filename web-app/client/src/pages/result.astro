@@ -3,7 +3,13 @@ import "../global.css"
 import { validateSession } from "../lib/cookies.ts"
 import { API_URL } from "../config"
 import Layout from "../Layout.astro"
-import { RepositoryForm, ConfirmFilesForm, Card, Result } from "../components/index.tsx"
+import {
+    RepositoryForm,
+    ConfirmFilesForm,
+    Card,
+    Result,
+    type ResultState,
+} from "../components/index.tsx"
 
 export const prerender = false
 
@@ -13,19 +19,13 @@ if (!validateSession(Astro.cookies)) {
 
 const referrer = Astro.request.headers.get("referer") ?? "/"
 
-let data: FormData
-try {
-    data = await Astro.request.formData()
-} catch (e) {
-    return Astro.redirect(referrer)
+const sessionId = Astro.url.searchParams.get("session_id")
+console.log(sessionId)
+if (sessionId === undefined || sessionId === "") {
+    return Astro.redirect(referrer + "?error=missing_session_id")
 }
 
-const sessionId = data.get("session_id")?.toString()
-if (!sessionId) {
-    return Astro.redirect(referrer)
-}
-
-const response = await fetch(`${API_URL}/generate-result`, {
+const response = await fetch(`${API_URL}/api/generate-result`, {
     method: "POST",
     headers: {
         "Content-Type": "application/json",
@@ -35,12 +35,33 @@ const response = await fetch(`${API_URL}/generate-result`, {
         session_id: sessionId,
     }),
 })
-if (!response.ok) {
-    console.log(response.status, await response.text())
-    return Astro.redirect(referrer)
-}
 
-console.log(response.status)
+let state: ResultState
+
+switch (response.status) {
+    case 202: {
+        state = {
+            status: "generating",
+            eventsLocation: response.headers.get("location") ?? "",
+        }
+        break
+    }
+    case 200: {
+        type Response = {
+            response: string
+        }
+        const responseJson = (await response.json()) as Response
+        state = {
+            status: "generated",
+            generatedOutput: responseJson.response,
+        }
+        break
+    }
+    default: {
+        console.log(response.status, await response.text())
+        return Astro.redirect(referrer)
+    }
+}
 ---
 
 <Layout>
@@ -48,6 +69,6 @@ console.log(response.status)
         <RepositoryForm open={false} />
         <ConfirmFilesForm files={[]} open={false} sessionId="" />
         <Card title="Confirm prompt" open={false} children={null} />
-        <Result sessionId={sessionId} client:load />
+        <Result sessionId={sessionId} state={state} client:load />
     </div>
 </Layout>

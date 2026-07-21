@@ -12,51 +12,59 @@ if (!validateSession(Astro.cookies)) {
 }
 
 const referrer = Astro.request.headers.get("referer") ?? "/"
+const sessionId = Astro.url.searchParams.get("session_id")
 
-let data: FormData
-try {
-    data = await Astro.request.formData()
-} catch (e) {
-    return Astro.redirect(referrer)
-}
-
-const repoOwner = data.get("github-repo-owner")?.toString()
-const repoName = data.get("github-repo-name")?.toString()
-
-if (!repoOwner || !repoName) {
-    return Astro.redirect(referrer)
-}
-
-const response = await fetch(`${API_URL}/clone-repo`, {
-    method: "POST",
-    headers: {
-        "Content-Type": "application/json",
-    },
-    body: JSON.stringify({
-        repo_owner: repoOwner,
-        repo_name: repoName,
-    }),
-})
-if (!response.ok) {
-    console.log(response.status, await response.text())
-    return Astro.redirect(referrer)
-}
-
-const setCookie = response.headers.get("set-cookie")
-if (setCookie) {
-    Astro.response.headers.set("set-cookie", setCookie)
-}
-
-type Response = {
+type FilesResponse = {
     session_id: string
     files: File[]
 }
-const filesResponse: Response = await response.json()
+let filesResponse: FilesResponse
+
+if (sessionId !== null && sessionId !== "") {
+    const response = await fetch(`${API_URL}/api/clone-repo?session_id=${sessionId}`)
+    if (!response.ok) {
+        console.log(response.status, await response.text())
+        return Astro.redirect(referrer)
+    }
+    filesResponse = await response.json()
+    console.log(filesResponse)
+} else {
+    let data: FormData
+    try {
+        data = await Astro.request.formData()
+    } catch (e) {
+        return Astro.redirect(referrer)
+    }
+
+    const repoOwner = data.get("github-repo-owner")?.toString()
+    const repoName = data.get("github-repo-name")?.toString()
+
+    if (!repoOwner || !repoName) {
+        return Astro.redirect(referrer)
+    }
+
+    const response = await fetch(`${API_URL}/api/clone-repo`, {
+        method: "POST",
+        headers: {
+            "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+            repo_owner: repoOwner,
+            repo_name: repoName,
+        }),
+    })
+    if (!response.ok) {
+        console.log(response.status, await response.text())
+        return Astro.redirect(referrer)
+    }
+
+    filesResponse = await response.json()
+}
 ---
 
 <Layout>
     <div class="w-full max-w-lg mx-auto flex flex-col gap-8">
-        <RepositoryForm repoOwner={repoOwner} repoName={repoName} open={false} />
+        <RepositoryForm open={false} />
         <ConfirmFilesForm
             client:load
             files={filesResponse.files}
