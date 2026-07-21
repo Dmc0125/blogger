@@ -1,4 +1,5 @@
-import { useState } from "react"
+import { API_URL } from "@/config"
+import { useEffect, useState } from "react"
 
 export type CardProps = {
     title: string
@@ -208,9 +209,14 @@ function FileLine({ name, size, ignored, toggleIgnored }: FileLineProps) {
 export type ConfirmFilesFormProps = {
     open?: boolean
     files: File[]
+    sessionId: string
 }
 
-export function ConfirmFilesForm({ open = true, files: filesProp }: ConfirmFilesFormProps) {
+export function ConfirmFilesForm({
+    open = true,
+    files: filesProp,
+    sessionId,
+}: ConfirmFilesFormProps) {
     const [files, setFiles] = useState(filesProp)
 
     function toggleIgnored(index: number) {
@@ -237,8 +243,7 @@ export function ConfirmFilesForm({ open = true, files: filesProp }: ConfirmFiles
         }
 
         const inp = document.createElement("input")
-        inp.className = "opacity-0 pointer-events-none"
-        inp.type = "text"
+        inp.type = "hidden"
         inp.name = "included-files"
         inp.value = includedFiles.join(",")
         form.appendChild(inp)
@@ -254,6 +259,8 @@ export function ConfirmFilesForm({ open = true, files: filesProp }: ConfirmFiles
                 action="/confirm-prompt"
                 onSubmit={onSubmit}
             >
+                <input type="hidden" name="session_id" value={sessionId} />
+
                 <ul className="w-full grid grid-cols-[auto_1fr_auto] gap-x-4">
                     <li className="w-full grid grid-cols-subgrid col-span-full font-semibold text-md text-black">
                         <p>Included</p>
@@ -280,5 +287,40 @@ export function ConfirmFilesForm({ open = true, files: filesProp }: ConfirmFiles
                 </button>
             </form>
         </Card>
+    )
+}
+
+export type ResultProps = {
+    sessionId: string
+}
+
+export function Result({ sessionId }: ResultProps) {
+    const [output, setOutput] = useState("")
+
+    useEffect(() => {
+        const events = new EventSource(`${API_URL}/generate-result/events?session_id=${sessionId}`)
+
+        events.addEventListener("update", (event) => {
+            type Update = {
+                text: string
+            }
+            const d = JSON.parse(event.data) as Update
+            setOutput((prev) => prev + d.text)
+        })
+
+        events.addEventListener("close", () => {
+            console.log("close")
+            events.close()
+        })
+
+        return () => {
+            events.close()
+        }
+    }, [])
+
+    return (
+        <pre className="w-full text-wrap rounded-lg border-3 border-black p-4 bg-white shadow">
+            {output}
+        </pre>
     )
 }

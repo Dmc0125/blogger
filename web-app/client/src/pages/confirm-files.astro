@@ -48,6 +48,7 @@ if (setCookie) {
 }
 
 type Response = {
+    session_id: string
     files: File[]
 }
 const filesResponse: Response = await response.json()
@@ -56,6 +57,10 @@ const filesResponse: Response = await response.json()
 <Layout>
     <div class="w-full max-w-lg mx-auto flex flex-col gap-8">
         <RepositoryForm repoOwner={repoOwner} repoName={repoName} open={false} />
-        <ConfirmFilesForm client:load files={filesResponse.files} />
+        <ConfirmFilesForm
+            client:load
+            files={filesResponse.files}
+            sessionId={filesResponse.session_id}
+        />
     </div>
 </Layout>

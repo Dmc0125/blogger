@@ -1,7 +1,5 @@
 package main
 
-const OPEN_AI_API_URL = "https://api.openai.com/v1"
-
 const README_PROMPT = `You are a technical writer. You will be given the contents of a project's source files and based on that you will write a README.md for the project.
 
 File format explanation:

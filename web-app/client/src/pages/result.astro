@@ -3,7 +3,7 @@ import "../global.css"
 import { validateSession } from "../lib/cookies.ts"
 import { API_URL } from "../config"
 import Layout from "../Layout.astro"
-import { RepositoryForm, ConfirmFilesForm, Card } from "../components/index.tsx"
+import { RepositoryForm, ConfirmFilesForm, Card, Result } from "../components/index.tsx"
 
 export const prerender = false
 
@@ -13,29 +13,41 @@ if (!validateSession(Astro.cookies)) {
 
 const referrer = Astro.request.headers.get("referer") ?? "/"
 
+let data: FormData
+try {
+    data = await Astro.request.formData()
+} catch (e) {
+    return Astro.redirect(referrer)
+}
+
+const sessionId = data.get("session_id")?.toString()
+if (!sessionId) {
+    return Astro.redirect(referrer)
+}
+
 const response = await fetch(`${API_URL}/generate-result`, {
     method: "POST",
     headers: {
         "Content-Type": "application/json",
         Cookie: Astro.request.headers.get("cookie") ?? "",
     },
+    body: JSON.stringify({
+        session_id: sessionId,
+    }),
 })
 if (!response.ok) {
     console.log(response.status, await response.text())
     return Astro.redirect(referrer)
 }
 
-const responseBody = response.json().then((body: Response) => body.response as string)
+console.log(response.status)
 ---
 
 <Layout>
-    <div class="w-full max-w-lg mx-auto flex flex-col gap-8">
+    <div class="w-full max-w-[800px] mx-auto flex flex-col gap-8">
         <RepositoryForm open={false} />
-        <ConfirmFilesForm files={[]} open={false} />
+        <ConfirmFilesForm files={[]} open={false} sessionId="" />
         <Card title="Confirm prompt" open={false} children={null} />
-
-        <pre>
-            {responseBody}
-        </pre>
+        <Result sessionId={sessionId} client:load />
     </div>
 </Layout>
