@@ -1,7 +1,18 @@
 ---
 import "../global.css"
 import Layout from "../Layout.astro"
-import { RepositoryForm, ConfirmFilesForm, type File } from "../components/index.tsx"
+import {
+    ConfirmFilesForm,
+    Card,
+    type File,
+    targets,
+    type Target,
+    sources,
+    type Source,
+    type Commit,
+    ConfirmCommitsForm,
+    sessionTitle,
+} from "../components/index.tsx"
 import { API_URL } from "../config"
 import { validateSession } from "../lib/cookies.ts"
 
@@ -12,22 +23,40 @@ if (!validateSession(Astro.cookies)) {
 }
 
 const referrer = Astro.request.headers.get("referer") ?? "/"
-const sessionId = Astro.url.searchParams.get("session_id")
+let sessionId = Astro.url.searchParams.get("session_id")
 
 type FilesResponse = {
+    target: Target
+    source: Source
+    repo_owner: string
+    repo_name: string
+
     session_id: string
     files: File[]
+    commits: Commit[]
 }
-let filesResponse: FilesResponse
+
+let target: Target = "readme"
+let source: Source = "clone"
+let repoOwner = ""
+let repoName = ""
+let files: File[] = []
+let commits: Commit[] = []
 
 if (sessionId !== null && sessionId !== "") {
-    const response = await fetch(`${API_URL}/api/clone-repo?session_id=${sessionId}`)
+    const response = await fetch(`${API_URL}/api/repo?session_id=${sessionId}`)
     if (!response.ok) {
         console.log(response.status, await response.text())
         return Astro.redirect(referrer)
     }
-    filesResponse = await response.json()
-    console.log(filesResponse)
+    const filesResponse: FilesResponse = await response.json()
+
+    target = filesResponse.target
+    source = filesResponse.source
+    repoOwner = filesResponse.repo_owner
+    repoName = filesResponse.repo_name
+    files = filesResponse.files
+    commits = filesResponse.commits
 } else {
     let data: FormData
     try {
@@ -36,21 +65,56 @@ if (sessionId !== null && sessionId !== "") {
         return Astro.redirect(referrer)
     }
 
-    const repoOwner = data.get("github-repo-owner")?.toString()
-    const repoName = data.get("github-repo-name")?.toString()
+    const dataTarget = data.get("target")?.toString() as Target
+    if (!dataTarget || !targets.includes(dataTarget)) {
+        return Astro.redirect(referrer + `?error=missing-target`)
+    }
+    target = dataTarget
 
-    if (!repoOwner || !repoName) {
-        return Astro.redirect(referrer)
+    const dataSource = data.get("source")?.toString() as Source | null
+    if (!dataSource || !sources.includes(dataSource)) {
+        return Astro.redirect(referrer + `?error=missing-source`)
+    }
+    if (dataTarget === "readme" && dataSource === "diffs") {
+        return Astro.redirect(referrer + `?error=source-cannot-be-diffs`)
+    }
+    source = dataSource
+
+    let commitsCount: number | undefined = undefined
+    if (dataSource === "diffs") {
+        const dataCommitCount = data.get("commits-count")?.toString()
+        if (dataCommitCount == null || dataCommitCount === "") {
+            return Astro.redirect(referrer + "?error=missing-commits-count")
+        }
+        commitsCount = parseInt(dataCommitCount)
+        if (isNaN(commitsCount) || commitsCount < 1) {
+            return Astro.redirect(referrer + "?error=invalid-commits-count")
+        }
     }
 
-    const response = await fetch(`${API_URL}/api/clone-repo`, {
+    const dataRepoOwner = data.get("repo-owner")?.toString()
+    if (!dataRepoOwner) {
+        return Astro.redirect(referrer + "?error=missing-repo-owner")
+    }
+    repoOwner = dataRepoOwner
+
+    const dataRepoName = data.get("repo-name")?.toString()
+    if (!dataRepoName) {
+        return Astro.redirect(referrer + "?error=missing-repo-name")
+    }
+    repoName = dataRepoName
+
+    const response = await fetch(`${API_URL}/api/repo`, {
         method: "POST",
         headers: {
             "Content-Type": "application/json",
         },
         body: JSON.stringify({
-            repo_owner: repoOwner,
-            repo_name: repoName,
+            target: dataTarget,
+            source: dataSource,
+            repo_owner: dataRepoOwner,
+            repo_name: dataRepoName,
+            commit_count: commitsCount,
         }),
     })
     if (!response.ok) {
@@ -58,17 +122,24 @@ if (sessionId !== null && sessionId !== "") {
         return Astro.redirect(referrer)
     }
 
-    filesResponse = await response.json()
+    const filesResponse: FilesResponse = await response.json()
+    sessionId = filesResponse.session_id
+    files = filesResponse.files
+    commits = filesResponse.commits
 }
+
+const title = sessionTitle(target, source, repoOwner, repoName)
 ---
 
 <Layout>
-    <div class="w-full max-w-lg mx-auto flex flex-col gap-8">
-        <RepositoryForm open={false} />
-        <ConfirmFilesForm
-            client:load
-            files={filesResponse.files}
-            sessionId={filesResponse.session_id}
-        />
+    <div class="w-full max-w-2xl mx-auto pt-20 flex flex-col gap-8">
+        <Card open={false} title={title} children={null} />
+        {
+            source === "clone" ? (
+                <ConfirmFilesForm client:load files={files} sessionId={sessionId} />
+            ) : (
+                <ConfirmCommitsForm client:load commits={commits} sessionId={sessionId} />
+            )
+        }
     </div>
 </Layout>

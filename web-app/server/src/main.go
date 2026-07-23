@@ -81,21 +81,19 @@ func requestLogger(next http.Handler) http.Handler {
 		r = r.WithContext(ctx)
 
 		start := time.Now()
-		rslog.Debug("incoming request", "start", start)
+		rslog.Info("incoming request", "start", start)
 		next.ServeHTTP(w, r)
-		rslog.Debug("request completed", "duration", time.Since(start))
+		rslog.Info("request completed", "duration", time.Since(start))
 	})
 }
 
 func cors(next http.Handler, prod bool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !prod {
-			w.Header().Set("Access-Control-Allow-Origin", "*")
+			w.Header().Set("Access-Control-Allow-Origin", "http://localhost:4321")
 			w.Header().Set("Access-Control-Allow-Methods", "POST, GET, OPTIONS, PUT, DELETE")
-			w.Header().Set(
-				"Access-Control-Allow-Headers",
-				"Accept, Content-Type, Content-Length, Accept-Encoding, X-CSRF-Token, Authorization, session-id, OpenAI-Api-Key",
-			)
+			w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
+			w.Header().Set("Access-Control-Allow-Credentials", "true")
 		}
 
 		if r.Method == "OPTIONS" {
@@ -148,7 +146,7 @@ func main() {
 	resultListeners := newResultStreams()
 
 	mux := http.NewServeMux()
-	mux.HandleFunc("/api/clone-repo", cloneRepoHandler)
+	mux.HandleFunc("/api/repo", repoHandler)
 	mux.HandleFunc("/api/generate-prompt", generatePromptHandler)
 	mux.HandleFunc("/api/generate-result", generateResultHandler(resultListeners))
 	mux.HandleFunc("/api/generate-result/events", generateResultEventsHandler(resultListeners))

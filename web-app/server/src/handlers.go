@@ -27,17 +27,56 @@ const (
 	SessionStatusResultGenerated
 )
 
+type Target string
+
+const (
+	TargetReadme       Target = "readme"
+	TargetBlog         Target = "blog"
+	TargetXPost        Target = "x_post"
+	TargetLinkedInPost Target = "linkedin_post"
+	TargetAsk          Target = "ask"
+)
+
+func (t Target) Valid() bool {
+	switch t {
+	case TargetReadme, TargetBlog, TargetXPost, TargetLinkedInPost, TargetAsk:
+		return true
+	default:
+		return false
+	}
+}
+
+type Source string
+
+const (
+	SourceClone Source = "clone"
+	SourceDiffs Source = "diffs"
+)
+
+func (s Source) Valid() bool {
+	switch s {
+	case SourceClone, SourceDiffs:
+		return true
+	default:
+		return false
+	}
+}
+
 type Session struct {
 	CreatedAt time.Time     `json:"created_at"`
 	Status    SessionStatus `json:"status"`
 
-	RepoOwner string `json:"repo_owner"`
-	RepoName  string `json:"repo_name"`
-	RepoDir   string `json:"repo_dir"`
-	RepoFiles []File `json:"repo_files"`
+	Target      Target    `json:"target"`
+	Source      Source    `json:"source"`
+	RepoOwner   string    `json:"repo_owner"`
+	RepoName    string    `json:"repo_name"`
+	RepoDir     string    `json:"repo_dir"`
+	RepoFiles   []File    `json:"repo_files,omitempty"`
+	RepoCommits []*Commit `json:"repo_commits,omitempty"`
 
-	LlmPrompt  string `json:"llm_prompt"`
-	TokenCount int    `json:"token_count"`
+	SystemPrompt string `json:"system_prompt"`
+	UserPrompt   string `json:"user_prompt"`
+	TokenCount   int    `json:"token_count"`
 
 	ConversationId string `json:"conversation_id"`
 	LlmResponse    string `json:"llm_response"`
@@ -161,20 +200,59 @@ func generateSessionID() string {
 	return "s-" + hex.EncodeToString(b)
 }
 
-type CloneRepoRequestBody struct {
-	RepoOwner string `json:"repo_owner"`
-	RepoName  string `json:"repo_name"`
+type RepoRequestBody struct {
+	RepoOwner   string `json:"repo_owner"`
+	RepoName    string `json:"repo_name"`
+	Target      Target `json:"target"`
+	Source      Source `json:"source"`
+	CommitCount int    `json:"commit_count"`
 }
 
-type CloneRepoResponseBody struct {
+type RepoResponseCommitChange struct {
+	CommitChange
+	Patch string `json:"-"`
+}
+
+type RepoResponseCommit struct {
+	Commit
+	Changes []RepoResponseCommitChange `json:"changes"`
+}
+
+type RepoResponseBody struct {
+	Target    Target `json:"target,omitempty"`
+	Source    Source `json:"source,omitempty"`
+	RepoName  string `json:"repo_name,omitempty"`
+	RepoOwner string `json:"repo_owner,omitempty"`
+
 	SessionId string `json:"session_id"`
-	Files     []File `json:"files"`
+
+	// source = clone
+	Files []File `json:"files,omitempty"`
+
+	// source = diffs
+	Commits []RepoResponseCommit `json:"commits,omitempty"`
 }
 
-func cloneRepoHandler(w http.ResponseWriter, r *http.Request) {
-	if sessionId := r.URL.Query().Get("session_id"); sessionId != "" {
-		if r.Method != "GET" {
-			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+func (r *RepoResponseBody) addCommits(commits []*Commit) {
+	for _, commit := range commits {
+		rrc := RepoResponseCommit{
+			Commit: *commit,
+		}
+		for _, change := range commit.Changes {
+			rrc.Changes = append(rrc.Changes, RepoResponseCommitChange{
+				CommitChange: change,
+				Patch:        "",
+			})
+		}
+		r.Commits = append(r.Commits, rrc)
+	}
+}
+
+func repoHandler(w http.ResponseWriter, r *http.Request) {
+	handleGet := func() {
+		sessionId := r.URL.Query().Get("session_id")
+		if sessionId == "" {
+			http.Error(w, "Missing session_id query parameter", http.StatusBadRequest)
 			return
 		}
 
@@ -193,31 +271,52 @@ func cloneRepoHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		response := CloneRepoResponseBody{
+		response := RepoResponseBody{
+			Target:    session.Target,
+			Source:    session.Source,
+			RepoName:  session.RepoName,
+			RepoOwner: session.RepoOwner,
 			SessionId: sessionId,
 			Files:     session.RepoFiles,
 		}
+		response.addCommits(session.RepoCommits)
 
 		httpSuccessJson(w, response, http.StatusOK)
-	} else {
-		if r.Method != "POST" {
-			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
-			return
-		}
+	}
+
+	handlePost := func() {
+		// parse body
 
 		defer r.Body.Close()
 		r.Body = http.MaxBytesReader(w, r.Body, 1024)
-		var parsedBody CloneRepoRequestBody
+		var parsedBody RepoRequestBody
 		if err := json.NewDecoder(r.Body).Decode(&parsedBody); err != nil {
 			http.Error(w, "Failed to parse body", http.StatusBadRequest)
 			return
 		}
+
 		if parsedBody.RepoOwner == "" || parsedBody.RepoName == "" {
 			http.Error(w, "Repo owner and repo name are required", http.StatusBadRequest)
 			return
 		}
 
+		if !parsedBody.Target.Valid() {
+			http.Error(w, "Invalid target", http.StatusBadRequest)
+			return
+		}
+
+		if !parsedBody.Source.Valid() {
+			http.Error(w, "Invalid source", http.StatusBadRequest)
+			return
+		}
+
+		if parsedBody.Target == TargetReadme && parsedBody.Source == SourceDiffs {
+			http.Error(w, "Source can not be diffs", http.StatusBadRequest)
+			return
+		}
+
 		// create temp directory
+
 		var tmpDir string
 		{
 			tmpDirBytes := [8]byte{}
@@ -235,77 +334,123 @@ func cloneRepoHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		// clone github repo
-		_, err := git.PlainCloneContext(
-			r.Context(),
-			tmpDir,
-			&git.CloneOptions{
-				URL:   fmt.Sprintf("https://github.com/%s/%s.git", parsedBody.RepoOwner, parsedBody.RepoName),
-				Depth: 1,
-			},
-		)
-		if err != nil {
-			httpErrorInternal(w, r, err, "Failed to clone repository")
-			return
+		switch parsedBody.Source {
+		case SourceClone:
+			// clone github repo
+			_, err := git.PlainCloneContext(
+				r.Context(),
+				tmpDir,
+				&git.CloneOptions{
+					URL:   fmt.Sprintf("https://github.com/%s/%s.git", parsedBody.RepoOwner, parsedBody.RepoName),
+					Depth: 1,
+				},
+			)
+			if err != nil {
+				httpErrorInternal(w, r, err, "Failed to clone repository")
+				return
+			}
+
+			// read files
+			files := make([]File, 0)
+			if err := readFiles(tmpDir, "", false, &files); err != nil {
+				httpErrorInternal(w, r, err, "Failed to read cloned repository")
+				return
+			}
+
+			// create session
+			sessionId := generateSessionID()
+			session := Session{
+				CreatedAt: time.Now(),
+				Status:    SessionStatusClonedRepo,
+				Target:    parsedBody.Target,
+				Source:    parsedBody.Source,
+				RepoOwner: parsedBody.RepoOwner,
+				RepoName:  parsedBody.RepoName,
+				RepoDir:   tmpDir,
+				RepoFiles: files,
+			}
+
+			if err := writeSessionData(&session, sessionId); err != nil {
+				httpErrorInternal(w, r, err, "Failed to write session data")
+				return
+			}
+
+			httpSuccessJson(w, RepoResponseBody{SessionId: sessionId, Files: files}, http.StatusOK)
+		case SourceDiffs:
+			if parsedBody.CommitCount < 1 {
+				http.Error(w, "Commit count must be greater than 0", http.StatusBadRequest)
+				return
+			}
+
+			// clone repo
+			_, err := git.PlainCloneContext(
+				r.Context(),
+				tmpDir,
+				&git.CloneOptions{
+					URL:   fmt.Sprintf("https://github.com/%s/%s.git", parsedBody.RepoOwner, parsedBody.RepoName),
+					Depth: parsedBody.CommitCount + 1,
+				},
+			)
+			if err != nil {
+				httpErrorInternal(w, r, err, "Failed to clone repository")
+				return
+			}
+
+			commits, err := getCommits(tmpDir, parsedBody.CommitCount)
+			if err != nil {
+				httpErrorInternal(w, r, err, "Failed to get commits")
+				return
+			}
+
+			for _, commit := range commits {
+				if err := getCommitChanges(tmpDir, commit); err != nil {
+					httpErrorInternal(w, r, err, "Failed to get commit changes")
+					return
+				}
+			}
+
+			sessionId := generateSessionID()
+			session := Session{
+				CreatedAt:   time.Now(),
+				Status:      SessionStatusClonedRepo,
+				Target:      parsedBody.Target,
+				Source:      parsedBody.Source,
+				RepoOwner:   parsedBody.RepoOwner,
+				RepoName:    parsedBody.RepoName,
+				RepoDir:     tmpDir,
+				RepoCommits: commits,
+			}
+
+			if err := writeSessionData(&session, sessionId); err != nil {
+				httpErrorInternal(w, r, err, "Failed to write session data")
+				return
+			}
+
+			resp := RepoResponseBody{SessionId: sessionId}
+			resp.addCommits(commits)
+			httpSuccessJson(w, resp, http.StatusOK)
 		}
-
-		// read files
-		files := make([]File, 0)
-		if err := readFiles(tmpDir, "", false, &files); err != nil {
-			httpErrorInternal(w, r, err, "Failed to read cloned repository")
-			return
-		}
-
-		// create session
-		sessionId := generateSessionID()
-		session := newSession(parsedBody.RepoOwner, parsedBody.RepoName, tmpDir, files)
-
-		if err := writeSessionData(&session, sessionId); err != nil {
-			httpErrorInternal(w, r, err, "Failed to write session data")
-			return
-		}
-
-		httpSuccessJson(w, CloneRepoResponseBody{SessionId: sessionId, Files: files}, http.StatusOK)
 	}
-}
 
-type FileReader struct {
-	m []string
-	b strings.Builder
-}
-
-func (r *FileReader) Read(dirname string) error {
-	for _, fullpath := range r.m {
-		osPath := path.Join(dirname, fullpath)
-		if _, err := os.Stat(osPath); err != nil {
-			return fmt.Errorf("file not found: %s", osPath)
-		}
-
-		filedata, err := os.ReadFile(osPath)
-		if err != nil {
-			return fmt.Errorf("failed to read file: %w", err)
-		}
-
-		extension := filepath.Ext(fullpath)
-
-		r.b.WriteString(fullpath)
-		fmt.Fprintf(&r.b, "\n```%s\n", extension)
-		r.b.Write(filedata)
-		fmt.Fprintf(&r.b, "```\n\n")
+	switch r.Method {
+	case "GET":
+		handleGet()
+	case "POST":
+		handlePost()
+	default:
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 	}
-
-	return nil
 }
 
 type GeneratePromptRequestBody struct {
-	SessionId     string   `json:"session_id"`
-	IncludedFiles []string `json:"included_files"`
+	SessionId       string   `json:"session_id"`
+	IncludedFiles   []string `json:"included_files"`
+	IncludedChanges [][]int  `json:"included_changes"`
+	UserPrompt      string   `json:"user_prompt"`
 }
 
 type GeneratePromptResponseBody struct {
-	TokenCount int    `json:"token_count"`
-	RepoOwner  string `json:"repo_owner"`
-	RepoName   string `json:"repo_name"`
+	TokenCount int `json:"token_count"`
 }
 
 func generatePromptHandler(w http.ResponseWriter, r *http.Request) {
@@ -328,10 +473,6 @@ func generatePromptHandler(w http.ResponseWriter, r *http.Request) {
 		httpErrorInternal(w, r, err, "Failed to parse body")
 		return
 	}
-	if len(requestBody.IncludedFiles) == 0 {
-		http.Error(w, "No files provided", http.StatusBadRequest)
-		return
-	}
 
 	// read session
 
@@ -348,33 +489,60 @@ func generatePromptHandler(w http.ResponseWriter, r *http.Request) {
 	if session.Status == SessionStatusPromptGenerated {
 		responseBody := GeneratePromptResponseBody{
 			TokenCount: session.TokenCount,
-			RepoOwner:  session.RepoOwner,
-			RepoName:   session.RepoName,
 		}
 		httpSuccessJson(w, responseBody, http.StatusOK)
 		return
 	}
 
-	// read repo
+	// generate source
+	var sourceContent string
 
-	fr := FileReader{
-		m: requestBody.IncludedFiles,
-		b: strings.Builder{},
+	switch session.Source {
+	case SourceClone:
+		if len(requestBody.IncludedFiles) == 0 {
+			http.Error(w, "No included files", http.StatusBadRequest)
+			return
+		}
+
+		var err error
+		sourceContent, err = generateFilesSource(session.RepoDir, requestBody.IncludedFiles)
+		if err != nil {
+			httpErrorInternal(w, r, err, "Failed to generate source")
+			return
+		}
+	case SourceDiffs:
+		if len(requestBody.IncludedChanges) == 0 {
+			http.Error(w, "No included commits", http.StatusBadRequest)
+			return
+		}
+
+		sourceContent = generateCommitsSource(session.RepoCommits, requestBody.IncludedChanges)
 	}
-	if err := fr.Read(session.RepoDir); err != nil {
-		httpErrorInternal(w, r, err, "Failed to read files")
+
+	if sourceContent == "" {
+		http.Error(w, "No source content", http.StatusBadRequest)
 		return
 	}
 
-	session.LlmPrompt = fmt.Sprintf(
-		"%s\n\nFiles:\n%s",
-		README_USER_PROMPT,
-		fr.b.String(),
-	)
+	// generate prompt
+	session.SystemPrompt = systemPrompts[session.Target]
 
-	// get token count
+	if userPromptFunc := userPromps[session.Target][session.Source]; userPromptFunc != nil {
+		session.UserPrompt, err = userPromptFunc(GenerateConfig{
+			repoName:           session.RepoName,
+			generatedSource:    sourceContent,
+			userProvidedPrompt: requestBody.UserPrompt,
+		})
+		if err != nil {
+			http.Error(w, fmt.Sprintf("Failed to generate prompt: %s", err), http.StatusBadRequest)
+			return
+		}
+	} else {
+		http.Error(w, fmt.Sprintf("%s not supported for %s", session.Source, session.Target), http.StatusBadRequest)
+		return
+	}
 
-	session.TokenCount, err = getOpenAiTokenCount(r.Context(), openaiApiKey, session.LlmPrompt)
+	session.TokenCount, err = getOpenAiTokenCount(r.Context(), openaiApiKey, session.SystemPrompt, session.UserPrompt)
 	if err != nil {
 		httpErrorInternal(w, r, err, "Failed to get token count")
 		return
@@ -388,8 +556,6 @@ func generatePromptHandler(w http.ResponseWriter, r *http.Request) {
 
 	responseBody := GeneratePromptResponseBody{
 		TokenCount: session.TokenCount,
-		RepoOwner:  session.RepoOwner,
-		RepoName:   session.RepoName,
 	}
 	httpSuccessJson(w, responseBody, http.StatusOK)
 }
@@ -399,7 +565,11 @@ type GenerateResultRequestBody struct {
 }
 
 type GenerateResultResponseBody struct {
-	Response string `json:"response"`
+	Response  string `json:"response,omitempty"`
+	RepoOwner string `json:"repo_owner"`
+	RepoName  string `json:"repo_name"`
+	Target    Target `json:"target"`
+	Source    Source `json:"source"`
 }
 
 func generateResultHandler(resultListeners *ResultStreams) http.HandlerFunc {
@@ -440,12 +610,12 @@ func generateResultHandler(resultListeners *ResultStreams) http.HandlerFunc {
 		case SessionStatusPromptGenerated:
 			rslog.Debug("generating result")
 
-			if session.ConversationId, err = createOpenAiConversation(r.Context(), openaiApiKey); err != nil {
+			if session.ConversationId, err = createOpenAiConversation(r.Context(), openaiApiKey, session.SystemPrompt); err != nil {
 				httpErrorInternal(w, r, err, "Failed to create conversation")
 				return
 			}
 
-			res, err := requestOpenAiResponse(10*time.Second, openaiApiKey, session.ConversationId, session.LlmPrompt)
+			res, err := requestOpenAiResponse(10*time.Second, openaiApiKey, session.ConversationId, session.UserPrompt)
 			if err != nil {
 				httpErrorInternal(w, r, err, "Failed to request OpenAI response")
 				res.Body.Close()
@@ -490,17 +660,22 @@ func generateResultHandler(resultListeners *ResultStreams) http.HandlerFunc {
 			w.Header().Set("location", "/api/generate-result/events")
 			w.WriteHeader(http.StatusAccepted)
 			rslog.Debug("responded with SSE url")
-		case SessionStatusResultGenerated:
-			// send the result
-			responseBody := GenerateResultResponseBody{
-				Response: session.LlmResponse,
-			}
-			httpSuccessJson(w, responseBody, http.StatusOK)
 		case SessionStatusGeneratingResult:
 			// send the SSE url
 			w.Header().Set("location", "/api/generate-result/events")
 			w.WriteHeader(http.StatusAccepted)
+		case SessionStatusResultGenerated:
+			// send the result
 		}
+
+		responseBody := GenerateResultResponseBody{
+			Response:  session.LlmResponse,
+			RepoOwner: session.RepoOwner,
+			RepoName:  session.RepoName,
+			Target:    session.Target,
+			Source:    session.Source,
+		}
+		httpSuccessJson(w, responseBody, http.StatusOK)
 	}
 }
 

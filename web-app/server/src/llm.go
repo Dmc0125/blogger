@@ -21,7 +21,7 @@ type OpenAiInputMessage struct {
 	Content string `json:"content"`
 }
 
-func getOpenAiTokenCount(ctx context.Context, openAiApiKey string, prompt string) (tokenCount int, err error) {
+func getOpenAiTokenCount(ctx context.Context, openAiApiKey string, systemPrompt, userPrompt string) (tokenCount int, err error) {
 	type TokenCountRequestBody struct {
 		Model string               `json:"model"`
 		Input []OpenAiInputMessage `json:"input"`
@@ -32,12 +32,12 @@ func getOpenAiTokenCount(ctx context.Context, openAiApiKey string, prompt string
 			{
 				Type:    "message",
 				Role:    "system",
-				Content: README_SYSTEM_PROMPT,
+				Content: systemPrompt,
 			},
 			{
 				Type:    "message",
 				Role:    "user",
-				Content: prompt,
+				Content: userPrompt,
 			},
 		},
 	}
@@ -92,7 +92,7 @@ func getOpenAiTokenCount(ctx context.Context, openAiApiKey string, prompt string
 	return
 }
 
-func createOpenAiConversation(ctx context.Context, openAiApiKey string) (conversationId string, err error) {
+func createOpenAiConversation(ctx context.Context, openAiApiKey, systemPrompt string) (conversationId string, err error) {
 	type CreateConversationRequestBody struct {
 		Items []OpenAiInputMessage `json:"items"`
 	}
@@ -101,7 +101,7 @@ func createOpenAiConversation(ctx context.Context, openAiApiKey string) (convers
 			{
 				Type:    "message",
 				Role:    "system",
-				Content: README_SYSTEM_PROMPT,
+				Content: systemPrompt,
 			},
 		},
 	}
@@ -147,7 +147,7 @@ func createOpenAiConversation(ctx context.Context, openAiApiKey string) (convers
 	return
 }
 
-func requestOpenAiResponse(timeout time.Duration, openAiApiKey, conversationId, prompt string) (res *http.Response, err error) {
+func requestOpenAiResponse(timeout time.Duration, openAiApiKey, conversationId, userPrompt string) (res *http.Response, err error) {
 	type CreateResponseRequestBody struct {
 		Model        string               `json:"model"`
 		Stream       bool                 `json:"stream"`
@@ -162,7 +162,7 @@ func requestOpenAiResponse(timeout time.Duration, openAiApiKey, conversationId, 
 			{
 				Type:    "message",
 				Role:    "user",
-				Content: prompt,
+				Content: userPrompt,
 			},
 		},
 	}

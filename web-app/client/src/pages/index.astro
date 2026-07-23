@@ -1,7 +1,7 @@
 ---
 import "../global.css"
 import Layout from "../Layout.astro"
-import { RepositoryForm } from "../components/index.tsx"
+import { RepositoryForm, sources, targets, type Target, type Source } from "../components/index.tsx"
 import { validateSession } from "../lib/cookies.ts"
 
 export const prerender = false
@@ -9,12 +9,22 @@ export const prerender = false
 if (!validateSession(Astro.cookies)) {
     return Astro.redirect("/settings")
 }
+
+let source = Astro.url.searchParams.get("source") as Source | null
+if (source === null || !sources.includes(source)) {
+    source = "clone"
+}
+
+let target = Astro.url.searchParams.get("target") as Target | null
+if (target === null || !targets.includes(target)) {
+    target = "readme"
+}
 ---
 
 <Layout>
     <div class="w-full px-4 sm:px-0">
-        <div class="w-full max-w-lg min-h-screen mx-auto">
-            <RepositoryForm />
+        <div class="w-full max-w-2xl pt-20 min-h-screen mx-auto flex flex-col gap-10">
+            <RepositoryForm target={target} source={source} />
         </div>
     </div>
 </Layout>

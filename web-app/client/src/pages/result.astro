@@ -4,11 +4,12 @@ import { validateSession } from "../lib/cookies.ts"
 import { API_URL } from "../config"
 import Layout from "../Layout.astro"
 import {
-    RepositoryForm,
-    ConfirmFilesForm,
     Card,
     Result,
     type ResultState,
+    type Target,
+    type Source,
+    sessionTitle,
 } from "../components/index.tsx"
 
 export const prerender = false
@@ -20,8 +21,7 @@ if (!validateSession(Astro.cookies)) {
 const referrer = Astro.request.headers.get("referer") ?? "/"
 
 const sessionId = Astro.url.searchParams.get("session_id")
-console.log(sessionId)
-if (sessionId === undefined || sessionId === "") {
+if (sessionId === null || sessionId === "") {
     return Astro.redirect(referrer + "?error=missing_session_id")
 }
 
@@ -36,10 +36,20 @@ const response = await fetch(`${API_URL}/api/generate-result`, {
     }),
 })
 
+type ResultResponse = {
+    response: string
+    repo_owner: string
+    repo_name: string
+    target: Target
+    source: Source
+}
+
+let responseBody: ResultResponse
 let state: ResultState
 
 switch (response.status) {
     case 202: {
+        responseBody = (await response.json()) as ResultResponse
         state = {
             status: "generating",
             eventsLocation: response.headers.get("location") ?? "",
@@ -47,13 +57,10 @@ switch (response.status) {
         break
     }
     case 200: {
-        type Response = {
-            response: string
-        }
-        const responseJson = (await response.json()) as Response
+        responseBody = (await response.json()) as ResultResponse
         state = {
             status: "generated",
-            generatedOutput: responseJson.response,
+            generatedOutput: responseBody.response,
         }
         break
     }
@@ -62,13 +69,18 @@ switch (response.status) {
         return Astro.redirect(referrer)
     }
 }
+
+const title = sessionTitle(
+    responseBody.target,
+    responseBody.source,
+    responseBody.repo_owner,
+    responseBody.repo_name,
+)
 ---
 
 <Layout>
-    <div class="w-full max-w-[800px] mx-auto flex flex-col gap-8">
-        <RepositoryForm open={false} />
-        <ConfirmFilesForm files={[]} open={false} sessionId="" />
-        <Card title="Confirm prompt" open={false} children={null} />
+    <div class="w-full max-w-[800px] pt-20 mx-auto flex flex-col gap-8">
+        <Card open={false} title={title} children={null} />
         <Result sessionId={sessionId} state={state} client:load />
     </div>
 </Layout>
